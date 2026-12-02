@@ -15,11 +15,11 @@ pcall(function()
 	if type(getgenv) == "function" then
 		SharedEnvironment = getgenv()
 	end
-	local previousMenu = SharedEnvironment.__plotondlc_MENU_INSTANCE
+	local previousMenu = SharedEnvironment.__PlotonDLC_MENU_INSTANCE
 	if previousMenu and type(previousMenu.Destroy) == "function" then
 		previousMenu:Destroy()
 	end
-	local previousCleanup = SharedEnvironment.__plotondlc_RUNTIME_CLEANUP
+	local previousCleanup = SharedEnvironment.__PlotonDLC_RUNTIME_CLEANUP
 	if type(previousCleanup) == "function" then
 		previousCleanup()
 	end
@@ -1946,7 +1946,7 @@ function Menu:Rebuild()
 	applyScheme()
 	local new = Menu.new(self.Cfg, restore)
 	Menu.Current = new
-	SharedEnvironment.__plotondlc_MENU_INSTANCE = new
+	SharedEnvironment.__PlotonDLC_MENU_INSTANCE = new
 	return new
 end
 
@@ -3512,6 +3512,11 @@ local Runtime = {
 	NoclipEnabled = false,
 	NoclipParts = {},
 	InfiniteJump = false,
+	WallhopEnabled = false,
+	WallhopPower = 42,
+	WallhopRange = 3.2,
+	WallhopCooldown = 0.22,
+	LastWallhop = 0,
 	SpinEnabled = false,
 	SpinMode = "Spin",
 	SpinSpeed = 360,
@@ -3644,27 +3649,71 @@ local function setFlyEnabled(enabled)
 	Runtime.FlyUp = false
 	Runtime.FlyDown = false
 	if enabled then
-		ContextActionService:BindAction("plotondlc_FlyUp", function(_, state)
+		ContextActionService:BindAction("PlotonDLC_FlyUp", function(_, state)
 			Runtime.FlyUp = state == Enum.UserInputState.Begin or state == Enum.UserInputState.Change
 			return Enum.ContextActionResult.Sink
 		end, true, Enum.KeyCode.Space)
-		ContextActionService:SetTitle("plotondlc_FlyUp", "UP")
-		ContextActionService:SetPosition("plotondlc_FlyUp", UDim2.new(1, -86, 1, -190))
-		ContextActionService:BindAction("plotondlc_FlyDown", function(_, state)
+		ContextActionService:SetTitle("PlotonDLC_FlyUp", "UP")
+		ContextActionService:SetPosition("PlotonDLC_FlyUp", UDim2.new(1, -86, 1, -190))
+		ContextActionService:BindAction("PlotonDLC_FlyDown", function(_, state)
 			Runtime.FlyDown = state == Enum.UserInputState.Begin or state == Enum.UserInputState.Change
 			return Enum.ContextActionResult.Sink
 		end, true, Enum.KeyCode.LeftControl)
-		ContextActionService:SetTitle("plotondlc_FlyDown", "DOWN")
-		ContextActionService:SetPosition("plotondlc_FlyDown", UDim2.new(1, -86, 1, -115))
+		ContextActionService:SetTitle("PlotonDLC_FlyDown", "DOWN")
+		ContextActionService:SetPosition("PlotonDLC_FlyDown", UDim2.new(1, -86, 1, -115))
 	else
-		ContextActionService:UnbindAction("plotondlc_FlyUp")
-		ContextActionService:UnbindAction("plotondlc_FlyDown")
+		ContextActionService:UnbindAction("PlotonDLC_FlyUp")
+		ContextActionService:UnbindAction("PlotonDLC_FlyDown")
 		local _, _, root = getCharacterParts()
 		if root then
 			root.AssemblyLinearVelocity = Vector3.new(0, math.min(root.AssemblyLinearVelocity.Y, 0), 0)
 		end
 	end
 	updateAutoRotate()
+end
+
+local function tryWallhop()
+	if not Runtime.Authorized or not Runtime.WallhopEnabled then
+		return
+	end
+	local character, humanoid, root = getCharacterParts()
+	if not character or not humanoid or not root or humanoid.Health <= 0 then
+		return
+	end
+	local now = os.clock()
+	if now - Runtime.LastWallhop < Runtime.WallhopCooldown then
+		return
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	params.IgnoreWater = true
+	local right = root.CFrame.RightVector
+	local directions = { root.CFrame.LookVector, -root.CFrame.LookVector, right, -right }
+	local hit = nil
+	for _, direction in ipairs(directions) do
+		local result = workspace:Raycast(root.Position, direction * Runtime.WallhopRange, params)
+		if result and math.abs(result.Normal.Y) < 0.25 then
+			hit = result
+			break
+		end
+	end
+	if not hit then
+		return
+	end
+	Runtime.LastWallhop = now
+	local away = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+	if away.Magnitude < 0.01 then
+		return
+	end
+	away = away.Unit
+	local current = root.AssemblyLinearVelocity
+	root.AssemblyLinearVelocity = Vector3.new(
+		current.X * 0.45 + away.X * Runtime.WallhopPower,
+		math.max(current.Y, Runtime.WallhopPower),
+		current.Z * 0.45 + away.Z * Runtime.WallhopPower
+	)
+	humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
 end
 
 local function setSpinEnabled(enabled)
@@ -3709,6 +3758,10 @@ table.insert(Runtime.Connections, UserInputService.JumpRequest:Connect(function(
 			humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
 		end
 	end
+end))
+
+table.insert(Runtime.Connections, UserInputService.JumpRequest:Connect(function()
+	tryWallhop()
 end))
 
 table.insert(Runtime.Connections, RunService.Stepped:Connect(function()
@@ -3780,8 +3833,8 @@ Runtime.Cleanup = function()
 		pcall(function() connection:Disconnect() end)
 	end
 	Runtime.Connections = {}
-	ContextActionService:UnbindAction("plotondlc_FlyUp")
-	ContextActionService:UnbindAction("plotondlc_FlyDown")
+	ContextActionService:UnbindAction("PlotonDLC_FlyUp")
+	ContextActionService:UnbindAction("PlotonDLC_FlyDown")
 	Lighting.Brightness = LightingDefaults.Brightness
 	Lighting.FogStart = LightingDefaults.FogStart
 	Lighting.FogEnd = LightingDefaults.FogEnd
@@ -3789,12 +3842,12 @@ Runtime.Cleanup = function()
 	Lighting.Ambient = LightingDefaults.Ambient
 	Lighting.OutdoorAmbient = LightingDefaults.OutdoorAmbient
 end
-SharedEnvironment.__plotondlc_RUNTIME_CLEANUP = Runtime.Cleanup
+SharedEnvironment.__PlotonDLC_RUNTIME_CLEANUP = Runtime.Cleanup
 
 local function createCrosshair(gui)
 	local root = create("Frame", {
 		Parent = gui,
-		Name = "plotondlcCrosshair",
+		Name = "PlotCrosshair",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(48, 48),
@@ -3878,7 +3931,7 @@ local function populate(m)
 	overview:AddInfo({
 		Title = "Developer build",
 		Text = Runtime.Authorized
-			and "plotondlc is running in a development-authorized place. Movement controls are local test tools; server gameplay rules remain authoritative."
+			and "PlotonDLC is running in a development-authorized place. Movement controls are local test tools; server gameplay rules remain authoritative."
 			or "Movement test controls are locked here. Run in Studio, use a place owned by your account, or add your own PlaceId to ALLOWED_PLACE_IDS at the top of the script.",
 	})
 
@@ -3960,8 +4013,17 @@ local function populate(m)
 		end
 		Runtime.InfiniteJump = v
 	end })
+	character:AddSwitch({ Name = "Wallhop", Description = "Wall-adjacent jump mechanic for your own test place", Icon = "arrow-up-right", Default = false, Callback = function(v)
+		if v and not requireDevelopmentAccess() then
+			task.defer(function() if m.Switches["Wallhop"] and m.Switches["Wallhop"]:Get() then m.Switches["Wallhop"]:Set(false) end end)
+			return
+		end
+		Runtime.WallhopEnabled = v
+	end })
+	character:AddSlider({ Name = "Wallhop Power", Icon = "tune", Min = 20, Max = 85, Step = 1, Default = 42, Suffix = " power", Callback = function(v) Runtime.WallhopPower = v end })
+	character:AddSlider({ Name = "Wall Detection", Icon = "scan", Min = 2, Max = 6, Step = 0.2, Default = 3.2, Suffix = " studs", Callback = function(v) Runtime.WallhopRange = v end })
 	character:AddButton({ Name = "Restore Movement", Style = "tonal", Icon = "arrowleft", Callback = function()
-		for _, name in ipairs({ "Speedhack", "Custom Jump Power", "Infinite Jump", "Fly", "Noclip", "AntiAim Spin" }) do
+		for _, name in ipairs({ "Speedhack", "Custom Jump Power", "Infinite Jump", "Wallhop", "Fly", "Noclip", "AntiAim Spin" }) do
 			local control = m.Switches[name]
 			if control then control:Set(false) end
 		end
@@ -4077,7 +4139,7 @@ local function populate(m)
 	end })
 
 	local chip = settings:AddGroup("Watermark", true, "bolt")
-	chip:AddSwitch({ Name = "Show Watermark", Description = "Compact plotondlc / FPS / PING chip", Icon = "bolt", Default = true, Callback = function(v)
+	chip:AddSwitch({ Name = "Show Watermark", Description = "Compact PlotonDLC / FPS / PING chip", Icon = "bolt", Default = true, Callback = function(v)
 		m.Watermark.Visible = v
 	end })
 	chip:AddDropdown({ Name = "Watermark Position", Icon = "distance", Options = { "Top Center", "Top Left", "Top Right", "Bottom Center", "Bottom Left" }, Default = "Top Center", Callback = function(v)
@@ -4102,7 +4164,7 @@ local function populate(m)
 		m.ToastTime = v
 	end })
 	interfaceGroup:AddButton({ Name = "Test Notification", Style = "tonal", Icon = "info", Callback = function()
-		m:Notify("plotondlc notification system is working.", "success")
+		m:Notify("PlotonDLC notification system is working.", "success")
 	end })
 end
 
@@ -4118,9 +4180,9 @@ if savedTheme then
 end
 
 Menu.Current = Menu.new({
-	Title = "plotondlc",
+	Title = "PlotonDLC",
 	ToggleKey = Enum.KeyCode.RightShift,
 	Build = populate,
 })
 
-SharedEnvironment.__plotondlc_MENU_INSTANCE = Menu.Current
+SharedEnvironment.__PlotonDLC_MENU_INSTANCE = Menu.Current
